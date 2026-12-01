@@ -50,3 +50,28 @@ Evict a counter actor, reactivate it, and recover persisted state with the same 
 
 Suggested layout (adapt to existing code): `src/` domain and adapters, `tests/` fixtures and negative cases, `formal/` models and assumptions, `bench/` pinned workloads, `docs/` architecture and evidence. See [application conformance](https://github.com/atto-poc/atto-poc-conformance) and [Atto specification](https://github.com/atto-lang/atto-spec).
 <!-- /atto-poc-roadmap-v1 -->
+
+<!-- atto-poc-implementation-v2 -->
+## Detailed implementation design (proposed)
+
+### Component ownership and interfaces
+Identity directory; activation coordinator; grain mailbox; versioned store; eviction timer. Define typed operations and explicit success/error results; keep mutable domain state actor-local. Interfaces are planned, not claims of existing APIs.
+
+### Implementation algorithm and sequencing
+Use logical (type,key) identities and an activation epoch. Serialize activation per key; load versioned state before publishing the activation. Persist via compare-and-swap before acknowledging a mutation; fence stale writers. Implement idle eviction and retry with request IDs.
+
+### Reproducible acceptance scenario
+Increment grain A ten times, evict it, issue 20 concurrent calls, and assert exactly one new activation and state 30; inject persistence failure and stale writer.
+
+### Formal verification obligations
+Model two coordinators, activation lease expiry, and durable version CAS; prove no two generations can commit for the same logical identity under assumed store semantics. Record the state space, fairness and failure assumptions, solver version, and counterexample traces. Model checking does not certify the compiled implementation without refinement evidence.
+
+### Performance experiment
+Measure cold/warm activation latency, idle memory and persistence throughput. Compare against a deterministic single-process baseline using identical inputs; report raw samples, warmup, resource ceilings and exact source/compiler hashes.
+
+### Delivery gates
+- P1: implement a pure deterministic Atto fixture with a failing negative test and a package entry point.
+- P2: connect the actual actor/runtime adapter and run the scenario above; no host-only substitution.
+- P3: add fault injection and bounded formal checks; qualify applicable backends independently, then publish AOT/zero-guest-GC evidence only when measured.
+- Record unsupported capabilities in canonical compiler/runtime issues. Existing README status remains authoritative.
+<!-- /atto-poc-implementation-v2 -->
