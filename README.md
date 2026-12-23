@@ -1,6 +1,6 @@
 # atto-orleans-demo.atto
 
-Virtual actor identities, activation, deactivation and durable state using Atto durable objects.
+Virtual actor identities, activation, deactivation and durable state using Atto durable objects. Like Microsoft Orleans.
 
 ## Proof of concept
 
