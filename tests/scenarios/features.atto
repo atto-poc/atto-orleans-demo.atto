@@ -19,9 +19,9 @@ define state on actor Grain as {
 
 external mtd (Grain g) init(): void {
     using state.write(critical |state| -> {
-        state.visits = 0;
-        state.total = 0;
-        state.closing = false;
+        set state.visits <- 0;
+        set state.total <- 0;
+        set state.closing <- false;
     });
     return;
 }
@@ -29,10 +29,10 @@ external mtd (Grain g) init(): void {
 external mtd (Grain g) receive(ActorMail<GrainMail> mail): void {
     using state.write(critical |state| -> {
         if mail.value.kind == 1 && !state.closing do
-            state.visits = state.visits + 1;
-            state.total = state.total + mail.value.count;
+            set state.visits <- state.visits + 1;
+            set state.total <- state.total + mail.value.count;
         elif mail.value.kind == 2 do
-            state.closing = true;
+            set state.closing <- true;
         fi
     });
     return;
@@ -42,8 +42,8 @@ critical mtd (Grain g) visit(int count): int {
     val int closing = self.handle_state(critical-read |state| -> state.closing ? 1 : 0);
     if closing != 0 do return -1; fi
     using state.write(critical |state| -> {
-        state.visits = state.visits + 1;
-        state.total = state.total + count;
+        set state.visits <- state.visits + 1;
+        set state.total <- state.total + count;
     });
     return self.handle_state(critical-read |state| -> state.total);
 }
@@ -59,7 +59,7 @@ define serial actor Echo receives int emits int as
   on_start(): void { return; }
   on_stop(): void { return; }
   receive(ActorMail<int> mail) -> void {
-    self.last = mail.value;
+    set self.last <- mail.value;
   }
 end
 
@@ -143,20 +143,20 @@ fnc exercise(): void {
   check(xs.get(1) == 2, "index");
   val int grade = 0;
   if xs.size == 0 do
-    grade = 0;
+    set grade <- 0;
   elif xs.size == 3 do
-    grade = 3;
+    set grade <- 3;
   else do
-    grade = 9;
+    set grade <- 9;
   fi
   check(grade == 3, "elif/else");
   let int total = 0;
   let int i = 0;
   loop {
-    i = i + 1;
+    set i <- i + 1;
     if i > 3 do break; fi
     if i == 2 do continue; fi
-    total = total + i;
+    set total <- total + i;
   }
   check(total == 4, "loop break continue");
   defer { stdio.println("cleanup"); }
@@ -168,9 +168,9 @@ fnc exercise(): void {
   let int caught = 0;
   try {
     throw! new Error("boom");
-    caught = 1;
+    set caught <- 1;
   } catch err {
-    caught = -1;
+    set caught <- -1;
   } finally {
     stdio.println("finally");
   }
