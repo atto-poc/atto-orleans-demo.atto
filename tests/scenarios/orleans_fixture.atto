@@ -10,7 +10,7 @@ fnc find_index(Array<int> keys, int key): int {
     if keys.get(i) == key; do
       return i;
     fi
-    i = i + 1;
+    set i <- i + 1;
   done
   return -1;
 }
@@ -40,13 +40,13 @@ fnc main(): void {
       else
         live_values.add(0);
       fi
-      activation_count = activation_count + 1;
-      slot = find_index(live_keys, key);
+      set activation_count <- activation_count + 1;
+      set slot <- find_index(live_keys, key);
     fi
     live_values.set(slot, live_values.get(slot) + 1);
   done
   if live_values.get(0) != 10; do
-    rt fail("warm increments");
+    throw! new Error("warm increments");
   fi
 
   // Evict: persist acknowledged state, drop the live activation.
@@ -69,12 +69,12 @@ fnc main(): void {
       kept_keys.add(live_keys.get(j));
       kept_values.add(live_values.get(j));
     fi
-    j = j + 1;
+    set j <- j + 1;
   done
-  live_keys = kept_keys;
-  live_values = kept_values;
+  set live_keys <- kept_keys;
+  set live_values <- kept_values;
   if live_keys.size != 0; do
-    rt fail("eviction drops live actor");
+    throw! new Error("eviction drops live actor");
   fi
 
   // Reactivation: 20 more calls resolve to exactly one new activation.
@@ -84,16 +84,16 @@ fnc main(): void {
       let restored2 = find_index(store_keys, key);
       live_keys.add(key);
       live_values.add(store_values.get(restored2));
-      activation_count = activation_count + 1;
-      slot2 = find_index(live_keys, key);
+      set activation_count <- activation_count + 1;
+      set slot2 <- find_index(live_keys, key);
     fi
     live_values.set(slot2, live_values.get(slot2) + 1);
   done
   if live_values.get(0) != 30; do
-    rt fail("reactivated state");
+    throw! new Error("reactivated state");
   fi
   if activation_count != 2; do
-    rt fail("exactly two activations");
+    throw! new Error("exactly two activations");
   fi
 
   // Stale writer: a save at an outdated epoch is fenced by CAS.
@@ -101,17 +101,17 @@ fnc main(): void {
   let stale_epoch = current_epoch - 1;
   let accepted = stale_epoch == current_epoch;
   if accepted; do
-    rt fail("stale writer accepted");
+    throw! new Error("stale writer accepted");
   fi
 
   // Negative case: decrement at zero is rejected; state unchanged.
   live_values.set(0, 0);
   if live_values.get(0) > 0; do
     live_values.set(0, live_values.get(0) - 1);
-    rt fail("underflow accepted");
+    throw! new Error("underflow accepted");
   fi
   if live_values.get(0) != 0; do
-    rt fail("underflow mutated state");
+    throw! new Error("underflow mutated state");
   fi
 
   stdio.stdout.println("PASS orleans-fixture");

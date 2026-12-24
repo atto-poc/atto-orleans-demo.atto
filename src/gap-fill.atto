@@ -9,8 +9,8 @@ define class GrainVersion as
   string grain_type: ""
 
   constructor(int code_generation, string grain_type) {
-    self.code_generation = code_generation;
-    self.grain_type = grain_type;
+    set self.code_generation <- code_generation;
+    set self.grain_type <- grain_type;
   }
 
   pub static fnc next(int generation, string grain_type): GrainVersion {

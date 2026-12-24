@@ -17,8 +17,8 @@ define class GrainId as
   int grain_key = 0
 
   constructor(string grain_type, int grain_key) {
-    self.grain_type = grain_type;
-    self.grain_key = grain_key;
+    set self.grain_type <- grain_type;
+    set self.grain_key <- grain_key;
   }
 
   pub static fnc counter(int key): GrainId {
@@ -89,13 +89,13 @@ define actor Counter as
 
   receive(ActorMail<(string, Channel<Result<int, string>>)> mail): void {
     val (request, reply_to) = mail.value;
-    match request over
+    do match<void> request over
       on "get" -> {
         reply_to.send(Ok(self.count));
       }
       on "increment" -> {
-        self.count = self.count + 1;
-        self.epoch = self.epoch + 1;
+        set self.count <- self.count + 1;
+        set self.epoch <- self.epoch + 1;
         reply_to.send(Ok(self.count));
       }
       on "decrement" -> {
@@ -103,8 +103,8 @@ define actor Counter as
           reply_to.send(Err("counter underflow"));
           return;
         fi
-        self.count = self.count - 1;
-        self.epoch = self.epoch + 1;
+        set self.count <- self.count - 1;
+        set self.epoch <- self.epoch + 1;
         reply_to.send(Ok(self.count));
       }
       on op -> {
@@ -116,8 +116,8 @@ define actor Counter as
   // Seed for a reactivated grain: (restored count, restored epoch).
   receive(ActorMail<(int, int)> seed): void {
     val (count, epoch) = seed.value;
-    self.count = count;
-    self.epoch = epoch;
+    set self.count <- count;
+    set self.epoch <- epoch;
   }
 
   // Snapshot for the durable store; used only by the owning directory.
@@ -163,14 +163,14 @@ define supervisor GrainDirectory as
     let restored = await loaded.receive();
 
     let counter = spawn Counter();
-    match restored over
+    do match<void> restored over
       on Some(value) -> { counter.send((value, 0)); }
       on None -> { counter.send((0, 0)); }
     end
 
     self.live_ids.add(id);
     self.live_counters.add(counter);
-    self.activations = self.activations + 1;
+    set self.activations <- self.activations + 1;
     return counter;
   }
 
@@ -221,7 +221,7 @@ pub suspends fnc main(): int {
     // Warm phase: ten acknowledged increments through the mailbox.
     for (let i = 0; i < 10; i++) do
       let result = await directory.call(id, "increment");
-      match result over
+      do match<void> result over
         on Ok(value) -> { }
         on Err(message) -> { stdio.println(message); }
       end
@@ -229,7 +229,7 @@ pub suspends fnc main(): int {
 
     // Evict: state is durably saved, the activation is gone.
     let evicted = await directory.evict(id);
-    match evicted over
+    do match<void> evicted over
       on Ok(epoch) -> { stdio.println("evicted at epoch"); stdio.println(epoch); }
       on Err(message) -> { stdio.println(message); }
     end
@@ -248,13 +248,13 @@ pub suspends fnc main(): int {
     done
     let mut total = 0;
     for (let p = 0; p < pending.size; p++) do
-      total = total + await pending.get(p);
+      set total <- total + await pending.get(p);
     done
     stdio.println("total after reactivation:");
     stdio.println(total); // expect 30
 
     let final_state = await directory.call(id, "get");
-    match final_state over
+    do match<void> final_state over
       on Ok(value) -> { stdio.println("final state:"); stdio.println(value); }
       on Err(message) -> { stdio.println(message); }
     end
@@ -264,12 +264,12 @@ pub suspends fnc main(): int {
     // Negative case: decrement at zero is rejected; state is unchanged.
     let empty = GrainId.counter(2);
     let underflow = await directory.call(empty, "decrement");
-    match underflow over
+    do match<void> underflow over
       on Ok(value) -> { stdio.println("unexpected"); stdio.println(value); }
       on Err(message) -> { stdio.println(message); } // "counter underflow"
     end
     let unchanged = await directory.call(empty, "get");
-    match unchanged over
+    do match<void> unchanged over
       on Ok(value) -> { stdio.println("empty counter:"); stdio.println(value); }
       on Err(message) -> { stdio.println(message); }
     end
