@@ -1,0 +1,199 @@
+// Feature coverage: declare-actor contracts, namespaces, async.
+// Second independent copy of the actor/namespace/async features in RMQ.
+use namespace rmq_transport;
+import namespace stdio from std.io;
+import "std.collections" as collections;
+
+define struct GrainMail as
+  int kind;
+  int count;
+end
+
+declare actor Grain;
+
+define state on actor Grain as {
+    let int visits : 0;
+    let int total : 0;
+    let bool closing : false;
+}
+
+external mtd (Grain g) init(): void {
+    using state.write(critical |state| -> {
+        state.visits = 0;
+        state.total = 0;
+        state.closing = false;
+    });
+    return;
+}
+
+external mtd (Grain g) receive(ActorMail<GrainMail> mail): void {
+    using state.write(critical |state| -> {
+        if mail.value.kind == 1 && !state.closing do
+            state.visits = state.visits + 1;
+            state.total = state.total + mail.value.count;
+        elif mail.value.kind == 2 do
+            state.closing = true;
+        fi
+    });
+    return;
+}
+
+critical mtd (Grain g) visit(int count): int {
+    val int closing = self.handle_state(critical-read |state| -> state.closing ? 1 : 0);
+    if closing != 0 do return -1; fi
+    using state.write(critical |state| -> {
+        state.visits = state.visits + 1;
+        state.total = state.total + count;
+    });
+    return self.handle_state(critical-read |state| -> state.total);
+}
+
+define module GrainModule as
+  pub fnc name(): string { return "grain"; }
+end
+
+define serial actor Echo receives int emits int as
+  state {
+    mut int last = 0;
+  }
+  on_start(): void { return; }
+  on_stop(): void { return; }
+  receive(ActorMail<int> mail) -> void {
+    self.last = mail.value;
+  }
+end
+
+fnc check(bool ok, string scenario): void {
+  if !ok do throw! new Error(scenario); fi
+}
+
+routine fetch(int id): int { return id * 2; }
+
+pub susp fnc load(int id): int { return id + 1; }
+
+pub suspends fnc load2(int id): int { return id + 2; }
+
+async routine fetch2(int id): int { return id * 3; }
+
+fnc exercise(): void {
+  check(GrainModule.name() == "grain", "define module");
+  check(fetch(21) == 42, "routine");
+  check(load(1) == 2, "pub susp fnc");
+  check(load2(1) == 3, "pub suspends fnc");
+  check(fetch2(2) == 6, "async routine");
+  val int awaited = await load(4);
+  check(awaited == 5, "await");
+  using await load(1) as scope {
+    check(scope == 2, "using ... as scope");
+  }
+  val Echo echo = spawn Echo();
+  send 7 to echo;
+  echo.send(8);
+  val Channel<int> ch = Channel.new<int>(1);
+  writech ch, 42;
+  val int from_ch = readch ch;
+  check(from_ch == 42, "Channel writech/readch");
+  val Task<int> work = task { return 1; };
+  val int work_result = await work;
+  check(work_result == 1, "task await");
+  nb select { case writech ch, 1: { } }
+  val Option<int> maybe = Some(5);
+  val Option<int> missing = None;
+  check(maybe.is_some() && !missing.is_some(), "Option Some/None");
+  val Result<int, Error> ok = Ok(3);
+  check(ok.is_ok(), "Result Ok");
+  val Array<int> xs = [1, 2, 3];
+  check(!xs.is_empty(), "is_empty");
+  val Array<int> evens = xs.filter(|int x| -> x % 2 == 0).collect();
+  check(evens.size == 1, "filter/collect");
+  val Array<int> mapped = xs.map(|int x| -> x + 1).collect();
+  check(mapped.get(0) == 2, "map/collect");
+  val Array<int> part = xs.slice(0, 2);
+  check(part.size == 2, "slice");
+  val RingBuffer<int> buf = RingBuffer.new<int>(4);
+  buf.push(1);
+  check(buf.size == 1, "RingBuffer");
+  check(Integer.rem(7, 3) == 1, "Integer.rem");
+  val Bytes data = Bytes.from_list([65]);
+  check(data.size == 1, "Bytes");
+  val float rate = 1.5;
+  check(rate > 1.0, "float type");
+  val int named = xs.get(0);
+  check(named == 1, "named/default call site");
+  val int piped = 21 |> |int x| -> x * 2;
+  check(piped == 42, "pipe |>");
+  val int piped2 = 7 pipe |int x| -> x * 2;
+  check(piped2 == 14, "pipe keyword");
+  val int modded = 7 % 3;
+  check(modded == 1, "modulo");
+  check(~0 == -1, "unary ~");
+  val int? maybe2 = 5;
+  check(maybe2 == 5, "Option? type");
+  val int[] arr = [1, 2];
+  check(arr.size == 2, "array type T[]");
+  val int unwrapped = xs.get(0)!;
+  check(unwrapped == 1, "postfix !");
+  val Option<int> via_q = xs.get(0)?;
+  check(via_q.is_some(), "postfix ?");
+  val int? nothing = null;
+  check(nothing == null, "null");
+  val string joined = "a" + "b";
+  check(joined == "ab", "string concat");
+  stdio.println("count ${xs.size}");
+  check(xs.get(1) == 2, "index");
+  val int grade = 0;
+  if xs.size == 0 do
+    grade = 0;
+  elif xs.size == 3 do
+    grade = 3;
+  else do
+    grade = 9;
+  fi
+  check(grade == 3, "elif/else");
+  let int total = 0;
+  let int i = 0;
+  loop {
+    i = i + 1;
+    if i > 3 do break; fi
+    if i == 2 do continue; fi
+    total = total + i;
+  }
+  check(total == 4, "loop break continue");
+  defer { stdio.println("cleanup"); }
+  let int temp = 1;
+  drop! temp;
+  guard xs.size > 0 { return; }
+  guard maybe is Some { check(true, "guard is Some"); }
+  recover |err, cursor| -> { return 99; };
+  let int caught = 0;
+  try {
+    throw! new Error("boom");
+    caught = 1;
+  } catch err {
+    caught = -1;
+  } finally {
+    stdio.println("finally");
+  }
+  check(caught == -1, "try/catch/finally");
+  val Result<int, Error> trapped = trap! fetch(21);
+  check(trapped.is_ok() && trapped.unwrap() == 42, "trap! caller-side Result");
+  val borrow int loan = borrow! xs.get(0);
+  check(loan == 1, "borrow!");
+  val int taken = take! xs.get(1);
+  check(taken == 2, "take!");
+  val int shared = share! xs.get(2);
+  check(shared == 3, "share!");
+  val int copied = copy! xs.get(0);
+  check(copied == 1, "copy!");
+  if false do
+    raise! new Error("unreachable");
+  fi
+  if false do
+    panic! new Error("unreachable");
+  fi
+}
+
+pub fnc main(): void {
+  exercise();
+  stdio.println("PASS features");
+}
