@@ -1,0 +1,31 @@
+// Design fixture, not a compiler claim.
+// Gap-fill coverage: hot-upgrade (spec 27-actor-heaps-stacks-and-hot-upgrade).
+// Orleans analogue: grain types are versioned; a hot upgrade swaps an
+// activation's code generation N with N+1 without losing its state — the
+// directory re-points at the new generation, the private heap survives.
+
+define class GrainVersion as
+  int code_generation = 0
+  string grain_type: ""
+
+  constructor(int code_generation, string grain_type) {
+    self.code_generation = code_generation;
+    self.grain_type = grain_type;
+  }
+
+  pub static fnc next(int generation, string grain_type): GrainVersion {
+    return new GrainVersion(generation + 1, grain_type);
+  }
+
+fnc hot_upgrade_grain(GrainVersion live): GrainVersion {
+  // Fence the old generation, drain the receive-invocation stack, then admit
+  // the new code under the same private heap. The grain's logical identity
+  // (grain type, key) is untouched; only the code generation changes.
+  return GrainVersion.next(live.code_generation, live.grain_type);
+}
+
+pub fnc gap_fill(): int {
+  val GrainVersion live = new GrainVersion(0, "counter");
+  val GrainVersion upgraded = hot_upgrade_grain(live);
+  return upgraded.code_generation; // 1 — heap and identity preserved
+}
