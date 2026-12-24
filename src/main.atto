@@ -18,7 +18,7 @@ define class ActivationCache as
   mut int activations = 0;
 
   pub fnc activate(int id): int {
-    if id >= self.counts.size then
+    if id >= self.counts.size do
       self.counts.push(0);
       self.activations = self.activations + 1;
     fi
@@ -26,14 +26,14 @@ define class ActivationCache as
   }
 
   pub fnc evict(int id): void {
-    if id < self.counts.size then
+    if id < self.counts.size do
       self.counts.set(id, -1);
     fi
     return;
   }
 
   pub fnc increment(int id, int delta): void {
-    if id >= self.counts.size || self.counts.get(id) == -1 then
+    if id >= self.counts.size || self.counts.get(id) == -1 do
       self.activate(id);
     fi
     self.counts.set(id, self.counts.get(id) + delta);
@@ -42,7 +42,7 @@ define class ActivationCache as
 end
 
 fnc check(bool ok, string scenario): void {
-  if !ok then trap! scenario; fi
+  if !ok do throw! new Error(scenario); fi
 }
 
 fnc exercise(): void {
