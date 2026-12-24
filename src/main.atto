@@ -1,0 +1,82 @@
+// Virtual actor demo: identities are activated on demand, evicted under
+// pressure, and reactivated from durable state. Like Microsoft Orleans.
+// The durable snapshot is write-through: eviction drops only the live
+// activation, never the persisted value.
+define persistent actor Counter as
+  state {
+    int count = 0;
+  }
+
+  receive(ActorMail<int> mail): void {
+    self.count = self.count + mail.value;
+    return;
+  }
+end
+
+define class ActivationCache as
+  mut Array<int> persisted = [];
+  mut Array<int> active = [];
+  mut int activations = 0;
+  mut int deactivations = 0;
+
+  pub fnc activate(int id): int {
+    if id >= self.persisted.size do
+      self.persisted.push(0);
+      self.active.push(-1);
+    fi
+    if self.active.get(id) == -1 do
+      self.active.set(id, self.persisted.get(id));
+      self.activations = self.activations + 1;
+    fi
+    return self.active.get(id);
+  }
+
+  pub fnc evict(int id): void {
+    if id < self.active.size && self.active.get(id) != -1 do
+      self.persisted.set(id, self.active.get(id));
+      self.active.set(id, -1);
+      self.deactivations = self.deactivations + 1;
+    fi
+    return;
+  }
+
+  pub fnc increment(int id, int delta): void {
+    if id >= self.persisted.size || self.active.get(id) == -1 do
+      self.activate(id);
+    fi
+    self.active.set(id, self.active.get(id) + delta);
+    self.persisted.set(id, self.active.get(id));
+    return;
+  }
+
+  pub fnc is_active(int id): bool {
+    if id >= self.active.size do return false; fi
+    return self.active.get(id) != -1;
+  }
+end
+
+fnc check(bool ok, string scenario): void {
+  if !ok do throw! new Error(scenario); fi
+}
+
+fnc exercise(): void {
+  let ActivationCache cache = new ActivationCache();
+  cache.increment(7, 5);
+  cache.increment(7, 3);
+  check(cache.activate(7) == 8, "durable state survives in cache");
+  check(cache.is_active(7), "activation is live");
+  cache.evict(7);
+  check(!cache.is_active(7), "eviction drops the activation");
+  check(cache.activate(7) == 8, "reactivation restores the persisted snapshot");
+  check(cache.activations == 2, "eviction forced a second activation");
+  cache.increment(7, 1);
+  check(cache.activate(7) == 9, "increments after reactivation accumulate");
+  cache.increment(3, 4);
+  check(cache.activate(3) == 4 && cache.activate(7) == 9, "identities are independent");
+  check(cache.deactivations == 1, "one eviction recorded");
+}
+
+pub fnc main(): void {
+  exercise();
+  stdio.println("PASS orleans-demo");
+}
