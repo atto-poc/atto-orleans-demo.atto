@@ -6,8 +6,8 @@
 
 fnc find_index(Array<int> keys, int key): int {
   let int i = 0;
-  while i < keys.size; do
-    if keys.get(i) == key; do
+  while i < keys.size do
+    if keys.get(i) == key do
       return i;
     fi
     set i <- i + 1;
@@ -31,11 +31,11 @@ fnc main(): void {
   // Warm phase: 10 increments through get_or_activate + mailbox call.
   for (let i = 0; i < 10; i++) do
     let slot = find_index(live_keys, key);
-    if slot < 0; do
+    if slot < 0 do
       // Cold activation: restore durable state if any, then publish.
       let restored = find_index(store_keys, key);
       live_keys.add(key);
-      if restored >= 0; do
+      if restored >= 0 do
         live_values.add(store_values.get(restored));
       else
         live_values.add(0);
@@ -45,7 +45,7 @@ fnc main(): void {
     fi
     live_values.set(slot, live_values.get(slot) + 1);
   done
-  if live_values.get(0) != 10; do
+  if live_values.get(0) != 10 do
     throw! new Error("warm increments");
   fi
 
@@ -53,7 +53,7 @@ fnc main(): void {
   let slot = find_index(live_keys, key);
   let value = live_values.get(slot);
   let restored = find_index(store_keys, key);
-  if restored < 0; do
+  if restored < 0 do
     store_keys.add(key);
     store_values.add(value);
     store_epochs.add(1);
@@ -64,8 +64,8 @@ fnc main(): void {
   let mut Array<int> kept_keys = new Array<int>();
   let mut Array<int> kept_values = new Array<int>();
   let mut int j = 0;
-  while j < live_keys.size; do
-    if j != slot; do
+  while j < live_keys.size do
+    if j != slot do
       kept_keys.add(live_keys.get(j));
       kept_values.add(live_values.get(j));
     fi
@@ -73,14 +73,14 @@ fnc main(): void {
   done
   set live_keys <- kept_keys;
   set live_values <- kept_values;
-  if live_keys.size != 0; do
+  if live_keys.size != 0 do
     throw! new Error("eviction drops live actor");
   fi
 
   // Reactivation: 20 more calls resolve to exactly one new activation.
   for (let i = 0; i < 20; i++) do
     let slot2 = find_index(live_keys, key);
-    if slot2 < 0; do
+    if slot2 < 0 do
       let restored2 = find_index(store_keys, key);
       live_keys.add(key);
       live_values.add(store_values.get(restored2));
@@ -89,10 +89,10 @@ fnc main(): void {
     fi
     live_values.set(slot2, live_values.get(slot2) + 1);
   done
-  if live_values.get(0) != 30; do
+  if live_values.get(0) != 30 do
     throw! new Error("reactivated state");
   fi
-  if activation_count != 2; do
+  if activation_count != 2 do
     throw! new Error("exactly two activations");
   fi
 
@@ -100,17 +100,17 @@ fnc main(): void {
   let current_epoch = store_epochs.get(0);
   let stale_epoch = current_epoch - 1;
   let accepted = stale_epoch == current_epoch;
-  if accepted; do
+  if accepted do
     throw! new Error("stale writer accepted");
   fi
 
   // Negative case: decrement at zero is rejected; state unchanged.
   live_values.set(0, 0);
-  if live_values.get(0) > 0; do
+  if live_values.get(0) > 0 do
     live_values.set(0, live_values.get(0) - 1);
     throw! new Error("underflow accepted");
   fi
-  if live_values.get(0) != 0; do
+  if live_values.get(0) != 0 do
     throw! new Error("underflow mutated state");
   fi
 
