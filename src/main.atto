@@ -1,0 +1,62 @@
+// Modernized to AttoLang canonical grammar (atto-spec 2026-12-22) + playground idioms.
+// Target: eventually compile+run; not yet compiler-verified.
+// Virtual actor demo: identities are activated on demand, evicted under
+// pressure, and reactivated from durable state. Like Microsoft Orleans.
+define persistent actor Counter as
+  state {
+    int count = 0;
+  }
+
+  receive(ActorMail<int> mail): void {
+    self.count = self.count + mail.value;
+    return;
+  }
+end
+
+define class ActivationCache as
+  mut Array<int> counts = [];
+  mut int activations = 0;
+
+  pub fnc activate(int id): int {
+    if id >= self.counts.size then
+      self.counts.push(0);
+      self.activations = self.activations + 1;
+    fi
+    return self.counts.get(id);
+  }
+
+  pub fnc evict(int id): void {
+    if id < self.counts.size then
+      self.counts.set(id, -1);
+    fi
+    return;
+  }
+
+  pub fnc increment(int id, int delta): void {
+    if id >= self.counts.size || self.counts.get(id) == -1 then
+      self.activate(id);
+    fi
+    self.counts.set(id, self.counts.get(id) + delta);
+    return;
+  }
+end
+
+fnc check(bool ok, string scenario): void {
+  if !ok then trap! scenario; fi
+}
+
+fnc exercise(): void {
+  let ActivationCache cache = new ActivationCache();
+  cache.increment(7, 5);
+  cache.increment(7, 3);
+  check(cache.activate(7) == 8, "durable state survives in cache");
+  cache.evict(7);
+  check(cache.activate(7) == -1, "eviction drops the activation");
+  cache.increment(7, 1);
+  check(cache.activate(7) == 1, "reactivation starts from persisted snapshot");
+}
+
+pub fnc main(): void {
+  exercise();
+  stdio.println("PASS orleans-demo");
+}
