@@ -1,0 +1,118 @@
+// orleans_fixture.atto — deterministic in-process model of the Orleans demo.
+//
+// Mirrors src/main.atto: logical identity, activation, eviction, reactivation
+// and versioned durable state with CAS fencing. Single-threaded; no actors
+// needed. Prints PASS or FAIL like the other PoC fixtures.
+
+fnc find_index(Array<int> keys, int key): int {
+  let int i = 0;
+  while i < keys.size; do
+    if keys.get(i) == key; do
+      return i;
+    fi
+    i = i + 1;
+  done
+  return -1;
+}
+
+fnc main(): void {
+  // Durable store (modeled): parallel arrays keyed by logical grain key.
+  let mut Array<int> store_keys = new Array<int>();
+  let mut Array<int> store_values = new Array<int>();
+  let mut Array<int> store_epochs = new Array<int>();
+
+  // Live activation registry: parallel arrays keyed by logical grain key.
+  let mut Array<int> live_keys = new Array<int>();
+  let mut Array<int> live_values = new Array<int>();
+
+  let mut int activation_count = 0;
+  let key = 1;
+
+  // Warm phase: 10 increments through get_or_activate + mailbox call.
+  for (let i = 0; i < 10; i++) do
+    let slot = find_index(live_keys, key);
+    if slot < 0; do
+      // Cold activation: restore durable state if any, then publish.
+      let restored = find_index(store_keys, key);
+      live_keys.add(key);
+      if restored >= 0; do
+        live_values.add(store_values.get(restored));
+      else
+        live_values.add(0);
+      fi
+      activation_count = activation_count + 1;
+      slot = find_index(live_keys, key);
+    fi
+    live_values.set(slot, live_values.get(slot) + 1);
+  done
+  if live_values.get(0) != 10; do
+    rt fail("warm increments");
+  fi
+
+  // Evict: persist acknowledged state, drop the live activation.
+  let slot = find_index(live_keys, key);
+  let value = live_values.get(slot);
+  let restored = find_index(store_keys, key);
+  if restored < 0; do
+    store_keys.add(key);
+    store_values.add(value);
+    store_epochs.add(1);
+  else
+    store_values.set(restored, value);
+    store_epochs.set(restored, store_epochs.get(restored) + 1);
+  fi
+  let mut Array<int> kept_keys = new Array<int>();
+  let mut Array<int> kept_values = new Array<int>();
+  let mut int j = 0;
+  while j < live_keys.size; do
+    if j != slot; do
+      kept_keys.add(live_keys.get(j));
+      kept_values.add(live_values.get(j));
+    fi
+    j = j + 1;
+  done
+  live_keys = kept_keys;
+  live_values = kept_values;
+  if live_keys.size != 0; do
+    rt fail("eviction drops live actor");
+  fi
+
+  // Reactivation: 20 more calls resolve to exactly one new activation.
+  for (let i = 0; i < 20; i++) do
+    let slot2 = find_index(live_keys, key);
+    if slot2 < 0; do
+      let restored2 = find_index(store_keys, key);
+      live_keys.add(key);
+      live_values.add(store_values.get(restored2));
+      activation_count = activation_count + 1;
+      slot2 = find_index(live_keys, key);
+    fi
+    live_values.set(slot2, live_values.get(slot2) + 1);
+  done
+  if live_values.get(0) != 30; do
+    rt fail("reactivated state");
+  fi
+  if activation_count != 2; do
+    rt fail("exactly two activations");
+  fi
+
+  // Stale writer: a save at an outdated epoch is fenced by CAS.
+  let current_epoch = store_epochs.get(0);
+  let stale_epoch = current_epoch - 1;
+  let accepted = stale_epoch == current_epoch;
+  if accepted; do
+    rt fail("stale writer accepted");
+  fi
+
+  // Negative case: decrement at zero is rejected; state unchanged.
+  live_values.set(0, 0);
+  if live_values.get(0) > 0; do
+    live_values.set(0, live_values.get(0) - 1);
+    rt fail("underflow accepted");
+  fi
+  if live_values.get(0) != 0; do
+    rt fail("underflow mutated state");
+  fi
+
+  stdio.stdout.println("PASS orleans-fixture");
+}

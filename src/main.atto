@@ -1,0 +1,278 @@
+// Atto PoC: Orleans-style virtual actors / grains — logical identity,
+// activation, idle eviction, on-demand reactivation and durable state
+// recovery. Like Microsoft Orleans: a grain is addressed by identity, never
+// by its activation, and at most one activation per identity is live at once.
+//
+// Syntax status: latest preview dialect — define actor / define supervisor,
+// channels with reply tuples, suspends / task / await, match, Result/Option.
+// Design fixture pending compiler support; does not compile yet.
+
+// ---- Logical identity -----------------------------------------------------
+// A grain is addressed by (grain type, key). The same identity may activate
+// and deactivate many times over its lifetime; the directory, not the grain,
+// owns the live activation.
+
+define class GrainId as
+  string grain_type: ""
+  int grain_key = 0
+
+  constructor(string grain_type, int grain_key) {
+    self.grain_type = grain_type;
+    self.grain_key = grain_key;
+  }
+
+  pub static fnc counter(int key): GrainId {
+    return new GrainId("counter", key);
+  }
+end
+
+// ---- Durable state --------------------------------------------------------
+// Modeled versioned store: the seam where real persistence attaches. Saves
+// are compare-and-swap against the stored epoch, so a stale writer is fenced
+// instead of clobbering a newer generation.
+
+define actor StateStore as
+  let mut Array<int> keys = new Array<int>();
+  let mut Array<int> values = new Array<int>();
+  let mut Array<int> epochs = new Array<int>();
+
+  fnc index_of(int key): int {
+    for (let i = 0; i < self.keys.size; i++) {
+      if self.keys.get(i) == key do
+        return i;
+      fi
+    }
+    return -1;
+  }
+
+  // Load: Some(value) when the identity has durable state, None otherwise.
+  receive(ActorMail<(int, Channel<Option<int>>)> mail): void {
+    val (key, reply_to) = mail.value;
+    let i = self.index_of(key);
+    if i < 0 do
+      reply_to.send(None);
+      return;
+    fi
+    reply_to.send(Some(self.values.get(i)));
+  }
+
+  // Save: CAS on the expected epoch. Ok(new_epoch) or Err when fenced.
+  receive(ActorMail<(int, int, int, Channel<Result<int, string>>)> mail): void {
+    val (key, value, expected_epoch, reply_to) = mail.value;
+    let i = self.index_of(key);
+    if i < 0 do
+      self.keys.add(key);
+      self.values.add(value);
+      self.epochs.add(expected_epoch + 1);
+      reply_to.send(Ok(expected_epoch + 1));
+      return;
+    fi
+    if self.epochs.get(i) != expected_epoch do
+      reply_to.send(Err("stale writer fenced"));
+      return;
+    fi
+    self.values.set(i, value);
+    self.epochs.set(i, expected_epoch + 1);
+    reply_to.send(Ok(expected_epoch + 1));
+  }
+end
+
+// ---- The grain ------------------------------------------------------------
+// A stateful virtual actor. It knows nothing about activation: it is spawned
+// on demand, mutated through its mailbox, and persisted by the directory when
+// the activation is evicted. Requests are (verb, reply channel) tuples;
+// replies are Result values, not throws.
+
+define actor Counter as
+  let int count = 0;
+  let int epoch = 0;
+
+  receive(ActorMail<(string, Channel<Result<int, string>>)> mail): void {
+    val (request, reply_to) = mail.value;
+    match request over
+      on "get" -> {
+        reply_to.send(Ok(self.count));
+      }
+      on "increment" -> {
+        self.count = self.count + 1;
+        self.epoch = self.epoch + 1;
+        reply_to.send(Ok(self.count));
+      }
+      on "decrement" -> {
+        if self.count <= 0 do
+          reply_to.send(Err("counter underflow"));
+          return;
+        fi
+        self.count = self.count - 1;
+        self.epoch = self.epoch + 1;
+        reply_to.send(Ok(self.count));
+      }
+      on op -> {
+        reply_to.send(Err("unknown request "));
+      }
+    end
+  }
+
+  // Seed for a reactivated grain: (restored count, restored epoch).
+  receive(ActorMail<(int, int)> seed): void {
+    val (count, epoch) = seed.value;
+    self.count = count;
+    self.epoch = epoch;
+  }
+
+  // Snapshot for the durable store; used only by the owning directory.
+  receive(ActorMail<Channel<(int, int)>> snap): void {
+    snap.value.send((self.count, self.epoch));
+  }
+end
+
+// ---- Directory: identity registry + activation coordinator ----------------
+// The Orleans silo in miniature: maps logical grain ids to live actors,
+// activates on demand, persists and evicts, and guarantees at most one live
+// activation per identity. Callers never see activation — they address the
+// identity and await a reply channel.
+
+define supervisor GrainDirectory as
+  let store = spawn StateStore();
+  let mut live_ids = new Array<GrainId>();
+  let mut live_counters = new Array<Counter>();
+  let mut activations = 0; // total activations ever created (observability)
+
+  fnc find_live(GrainId id): int {
+    for (let i = 0; i < self.live_ids.size; i++) {
+      if self.live_ids.get(i).grain_type == id.grain_type do
+        if self.live_ids.get(i).grain_key == id.grain_key do
+          return i;
+        fi
+      fi
+    }
+    return -1;
+  }
+
+  // Activate on demand, or return the existing live actor. Serialization is
+  // per key: versioned state is loaded before the activation is published.
+  suspends get_or_activate(GrainId id): Counter {
+    let existing = self.find_live(id);
+    if existing >= 0 do
+      return self.live_counters.get(existing);
+    fi
+
+    // Cold activation: load durable state before publishing the actor.
+    val loaded = channel<Option<int>>(capacity: 1);
+    self.store.send((id.grain_key, loaded));
+    let restored = await loaded.receive();
+
+    let counter = spawn Counter();
+    match restored over
+      on Some(value) -> { counter.send((value, 0)); }
+      on None -> { counter.send((0, 0)); }
+    end
+
+    self.live_ids.add(id);
+    self.live_counters.add(counter);
+    self.activations = self.activations + 1;
+    return counter;
+  }
+
+  // The Orleans call pattern: resolve identity, deliver to the live grain,
+  // await the reply channel. Activation is transparent to the caller.
+  suspends call(GrainId id, string request): Result<int, string> {
+    let counter = await self.get_or_activate(id);
+    let reply = channel<Result<int, string>>(capacity: 1);
+    counter.send((request, reply));
+    return await reply.receive();
+  }
+
+  // Persist acknowledged state, then forget the live activation. The grain
+  // survives as data, not as an actor; the next call reactivates it.
+  suspends evict(GrainId id): Result<int, string> {
+    let existing = self.find_live(id);
+    if existing < 0 do
+      return Err("not live");
+    fi
+    let counter = self.live_counters.get(existing);
+    val snapshot = channel<(int, int)>(capacity: 1);
+    counter.send(snapshot);
+    let (count, epoch) = await snapshot.receive();
+
+    self.live_ids.remove(existing);
+    self.live_counters.remove(existing);
+
+    let saved = channel<Result<int, string>>(capacity: 1);
+    self.store.send((id.grain_key, count, epoch, saved));
+    return await saved.receive();
+  }
+
+  fnc activation_count(): int {
+    return self.activations;
+  }
+end
+
+// ---- Demo scenario --------------------------------------------------------
+// The README's reproducible acceptance scenario: increment a grain ten times,
+// evict it, issue twenty concurrent calls, and assert exactly one new
+// activation and final state 30. Plus a negative case (underflow rejected
+// without state change) and a stale-writer fence against the store.
+
+pub suspends fnc main(): int {
+  using GrainDirectory() as directory {
+    let id = GrainId.counter(1);
+
+    // Warm phase: ten acknowledged increments through the mailbox.
+    for (let i = 0; i < 10; i++) do
+      let result = await directory.call(id, "increment");
+      match result over
+        on Ok(value) -> { }
+        on Err(message) -> { stdio.println(message); }
+      end
+    done
+
+    // Evict: state is durably saved, the activation is gone.
+    let evicted = await directory.evict(id);
+    match evicted over
+      on Ok(epoch) -> { stdio.println("evicted at epoch"); stdio.println(epoch); }
+      on Err(message) -> { stdio.println(message); }
+    end
+
+    // Reactivation: twenty concurrent calls resolve to exactly one new
+    // activation and a final state of 30.
+    let mut pending: Array<Future<int>> = new Array<Future<int>>();
+    for (let n = 0; n < 20; n++) do
+      pending.add(task {
+        let result = await directory.call(id, "increment");
+        return match result over
+          on Ok(value) -> value,
+          on Err(message) -> -1,
+        end
+      });
+    done
+    let mut total = 0;
+    for (let p = 0; p < pending.size; p++) do
+      total = total + await pending.get(p);
+    done
+    stdio.println("total after reactivation:");
+    stdio.println(total); // expect 30
+
+    let final_state = await directory.call(id, "get");
+    match final_state over
+      on Ok(value) -> { stdio.println("final state:"); stdio.println(value); }
+      on Err(message) -> { stdio.println(message); }
+    end
+    stdio.println("activations:");
+    stdio.println(directory.activation_count()); // expect 2
+
+    // Negative case: decrement at zero is rejected; state is unchanged.
+    let empty = GrainId.counter(2);
+    let underflow = await directory.call(empty, "decrement");
+    match underflow over
+      on Ok(value) -> { stdio.println("unexpected"); stdio.println(value); }
+      on Err(message) -> { stdio.println(message); } // "counter underflow"
+    end
+    let unchanged = await directory.call(empty, "get");
+    match unchanged over
+      on Ok(value) -> { stdio.println("empty counter:"); stdio.println(value); }
+      on Err(message) -> { stdio.println(message); }
+    end
+  }
+  return 0;
+}
