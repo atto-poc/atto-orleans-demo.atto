@@ -54,12 +54,12 @@ end
 
 define serial actor Echo receives int emits int as
   state {
-    mut int last = 0;
+    let int last: 0;
   }
   on_start(): void { return; }
   on_stop(): void { return; }
   receive(ActorMail<int> mail) -> void {
-    set self.last <- mail.value;
+    self.handle_state(critical-write |mut s| -> { s.last = mail.value; });   // sealed actor state
   }
 end
 
@@ -83,7 +83,7 @@ fnc exercise(): void {
   check(fetch2(2) == 6, "async routine");
   val int awaited = await load(4);
   check(awaited == 5, "await");
-  using await load(1) as scope {
+  using await load(1) as @scope {
     check(scope == 2, "using ... as scope");
   }
   val Echo echo = spawn Echo();
@@ -163,7 +163,8 @@ fnc exercise(): void {
   let int temp = 1;
   drop! temp;
   guard xs.size > 0 { return; }
-  guard maybe is Some { check(true, "guard is Some"); }
+  guard maybe is Some { return; }                    // a guard block must leave the scope
+  check(maybe.is_some(), "guard is Some");
   recover |err, cursor| -> { return 99; };
   let int caught = 0;
   try {
@@ -177,8 +178,8 @@ fnc exercise(): void {
   check(caught == -1, "try/catch/finally");
   val Result<int, Error> trapped = trap! fetch(21);
   check(trapped.is_ok() && trapped.unwrap() == 42, "trap! caller-side Result");
-  val borrow int loan = borrow! xs.get(0);
-  check(loan == 1, "borrow!");
+  val int loan = xs.get(0);                 // borrowing is implicit; no borrow! sigil
+  check(loan == 1, "implicit borrow");
   val int taken = take! xs.get(1);
   check(taken == 2, "take!");
   val int shared = share! xs.get(2);

@@ -1,0 +1,77 @@
+// TIP TARGET SOURCE — atto-spec main @ a4902dfb (2026-12-26). NOT compiler-verified.
+// Versioned durable store: the seam where real persistence attaches.
+//
+// Every save is a compare-and-swap on the version the writer loaded. A
+// writer holding an older version is fenced, so a stale activation can
+// never clobber a newer generation's acknowledged state. Version 0 means
+// "never written".
+//
+// The old store had two same-arity `receive` handlers told apart only by
+// tuple shape, and wrote its fields directly. Both are invalid at the spec
+// tip (decisions/2026-12-22-actor-hop-fences.md). There is now one typed
+// receive over a union, with sealed state.
+
+import actors from std.actors;
+import ids from +src/identity;
+
+define pub newtype Version(u64);
+
+mtd (self: Version) next() -> Version :: Version(self.value + 1) end
+
+define pub struct Versioned as
+  i64 value;
+  Version version;
+end
+
+define pub enum StoreError as
+  Fenced(Version)                   // the version currently stored
+end
+
+define pub class Load implements actors.UnaryRequest<Option<Versioned>> as
+  const ids.GrainId id;
+end
+
+define pub class Save implements actors.UnaryRequest<Result<Version, StoreError>> as
+  const ids.GrainId id;
+  const i64 value;
+  const Version expected;
+end
+
+// Pure CAS rule, shared by the actor and the deterministic fixture.
+pub fnc cas(Option<Versioned> current, i64 value, Version expected) -> Result<Versioned, StoreError> {
+  val stored = current.map(|v| -> v.version).unwrap_or(Version(0));
+  guard stored eq expected {
+    return Err(StoreError.Fenced(stored));
+  }
+  ^ Ok(Versioned(:value, version: stored.next()));
+}
+
+define pub actor VersionedStore receives Load | Save as
+  state {
+    let Map<ids.GrainId, Versioned> rows: {};
+    let int saves: 0;
+    let int fenced: 0;
+  }
+
+  receive(ActorMail<Load | Save> mail) -> void using state.read, state.write {
+    do match<void> mail.value over
+      is Load as load -> {
+        mail.respond_with(self.handle_state(critical-read |s| -> s.rows.get(load.id))).or_throw();
+      }
+      is Save as save -> {
+        val result = self.handle_state(critical-write |mut s| -> {
+          val next = cas(s.rows.get(save.id), save.value, save.expected);
+          do match<void> next over
+            on Ok(row) -> {
+              s.rows.upsert(save.id => row);
+              s.saves += 1;
+            }
+            on Err() -> { s.fenced += 1; }
+          end
+          ^ next.map(|row| -> row.version);
+        });
+        mail.respond_with(result).or_throw();
+      }
+    end
+  }
+end

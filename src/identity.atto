@@ -1,0 +1,21 @@
+// TIP TARGET SOURCE — atto-spec main @ a4902dfb (2026-12-26). NOT compiler-verified.
+// Logical grain identity. Its own module so the grain and the store can both
+// depend on it without an import cycle.
+
+define pub newtype GrainType(string)
+  where value.length gte 1 and value.length lte 64;
+end
+
+define pub value class GrainId as
+  pub final GrainType grain_type;
+  pub final i64 key;
+
+  constructor(GrainType grain_type, i64 key) {
+    set self.grain_type <- grain_type;
+    set self.key <- key;
+  }
+end
+
+pub fnc counter_id(i64 key) -> GrainId :: new GrainId(GrainType("counter"), key) end
+
+mtd (self: GrainId) display() -> string :: "${self.grain_type.value}/${self.key}" end

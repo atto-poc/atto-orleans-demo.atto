@@ -1,0 +1,235 @@
+// TIP TARGET SOURCE — atto-spec main @ a4902dfb (2026-12-26). NOT compiler-verified.
+// The silo: identity registry + activation coordinator.
+//
+// Invariant (README): at most one activation per identity is live. The old
+// directory broke it. It awaited the store load before recording the
+// activation, so concurrent callers could each spawn one. It also re-seeded
+// a reactivated grain with epoch 0, so the next save was wrongly fenced.
+// Here activation is single-flight:
+//
+//   Absent --first call--> Activating(waiters) --loaded--> Live(ref)
+//   Live --evict--> Deactivating(waiters) --drained--> Absent
+//
+// Calls arriving while Activating or Deactivating park their (detached)
+// replies and are served once the identity settles. A grain is loaded with
+// the store's current version, so its CAS writes line up with the store.
+//
+// The table is a pure value (`step`), so the rule is checkable without actors
+// (tests/scenarios/orleans_fixture.atto); the supervisor only stores it.
+
+import actors from std.actors;
+import time from std.time;
+import ids from +src/identity;
+import g from +src/grains;
+import store from +src/store;
+
+define pub const IDLE_AFTER: Duration = 30s;
+
+// --- pure activation table -------------------------------------------------------------
+
+define pub struct Parked as
+  g.CounterOp op;
+  actors.Reply<Result<i64, g.GrainError>> reply;
+end
+
+define pub enum Slot as
+  Activating(List<Parked>)
+  Live(ActorRef<g.CounterGrain>, Instant)            // grain, last turn
+  Deactivating(List<Parked>)
+end
+
+define pub struct Table as
+  Map<ids.GrainId, Slot> slots;
+  int activations;                                     // total ever started
+end
+
+define pub enum Route as
+  Forward(ActorRef<g.CounterGrain>)                    // send the op to this grain
+  Park                                                 // queued behind (de)activation
+  StartActivation                                      // caller must load and spawn
+end
+
+pub fnc empty_table() -> Table :: Table(slots: {}, activations: 0) end
+
+// Where does a call for `id` go, and what does the table become?
+pub fnc route(Table table, ids.GrainId id, Parked call, Instant now) -> (Table, Route) {
+  ^ match<(Table, Route)> table.slots.get(id) over
+    on None -> (table with {
+        slots: table.slots.with_entry(id => Slot.Activating([])),
+        activations: table.activations + 1
+      }, Route.StartActivation),
+    on Some(Slot.Live(grain, _)) ->
+      (table with {slots: table.slots.with_entry(id => Slot.Live(grain, now))}, Route.Forward(grain)),
+    on Some(Slot.Activating(parked)) ->
+      (table with {slots: table.slots.with_entry(id => Slot.Activating([...parked, call]))}, Route.Park),
+    on Some(Slot.Deactivating(parked)) ->
+      (table with {slots: table.slots.with_entry(id => Slot.Deactivating([...parked, call]))}, Route.Park)
+  end;
+}
+
+// Activation finished: publish the grain and release everything parked.
+pub fnc activated(Table table, ids.GrainId id, ActorRef<g.CounterGrain> grain, Instant now)
+  -> (Table, List<Parked>) {
+  val parked = match<List<Parked>> table.slots.get(id) over
+    on Some(Slot.Activating(waiting)) -> waiting,
+    on _ -> []
+  end;
+  ^ (table with {slots: table.slots.with_entry(id => Slot.Live(grain, now))}, parked);
+}
+
+// Eviction starts: no new call may reach the draining activation.
+pub fnc begin_deactivation(Table table, ids.GrainId id) -> (Table, Option<ActorRef<g.CounterGrain>>) {
+  ^ match<(Table, Option<ActorRef<g.CounterGrain>>)> table.slots.get(id) over
+    on Some(Slot.Live(grain, _)) ->
+      (table with {slots: table.slots.with_entry(id => Slot.Deactivating([]))}, Some(grain)),
+    on _ -> (table, None)
+  end;
+}
+
+// Drained: the identity is absent again; parked calls will reactivate it.
+pub fnc deactivated(Table table, ids.GrainId id) -> (Table, List<Parked>) {
+  val parked = match<List<Parked>> table.slots.get(id) over
+    on Some(Slot.Deactivating(waiting)) -> waiting,
+    on _ -> []
+  end;
+  ^ (table with {slots: table.slots.without(id)}, parked);
+}
+
+pub fnc live_count(Table table) -> int {
+  ^ table.slots.values().iter().filter(|slot| -> match<bool> slot over
+      on Slot.Live(_, _) -> true,
+      on _ -> false
+    end).count();
+}
+
+// --- mail ---------------------------------------------------------------------------------
+
+define pub class Call implements actors.UnaryRequest<Result<i64, g.GrainError>> as
+  const ids.GrainId id;
+  const g.CounterOp op;
+end
+
+define pub class Evict implements actors.UnaryRequest<Option<store.Version>> as
+  const ids.GrainId id;
+end
+
+define pub struct Stats as
+  int activations;
+  int live;
+end
+
+define pub class GetStats implements actors.UnaryRequest<Stats> as end
+
+define struct Sweep as end
+
+// --- the silo -------------------------------------------------------------------------------
+// Not serial: while one identity loads, calls for other identities proceed.
+// Every table change is one short critical section; no state loan crosses
+// an await (2026-12-22 suspension decision).
+
+define pub supervisor Silo receives Call | Evict | GetStats | Sweep as
+  state {
+    let Table table: empty_table();
+    let ActorRef<store.VersionedStore> store;
+  }
+
+  susp on_start() -> void using state.write {
+    val ledger = await self.spawn_actor(store.VersionedStore(), restart: #permanent);
+    self.handle_state(critical-write |mut s| -> { s.store = ledger; });
+    actors.self_ref().send_after(IDLE_AFTER, Sweep());
+  }
+
+  susp receive(ActorMail<Call | Evict | GetStats | Sweep> mail) -> void using state.read, state.write {
+    do match<void> mail.value over
+      is Call as call -> {
+        await self.dispatch(call.id, Parked(op: call.op, reply: mail.detach_reply()));
+      }
+      is Evict as evict -> {
+        mail.respond_with(await self.evict(evict.id)).or_throw();
+      }
+      is GetStats as _ -> {
+        mail.respond_with(self.handle_state(critical-read |s| ->
+          Stats(activations: s.table.activations, live: live_count(s.table)))).or_throw();
+      }
+      is Sweep as _ -> {
+        await self.sweep_idle();
+        actors.self_ref().send_after(IDLE_AFTER, Sweep());
+      }
+    end
+  }
+
+  private susp fnc dispatch(ids.GrainId id, Parked call) -> void using state.read, state.write {
+    val route = self.handle_state(critical-write |mut s| -> {
+      val (next, r) = route(s.table, id, call, time.now());
+      s.table = next;
+      ^ r;
+    });
+    do match<void> route over
+      on Route.Forward(grain) -> { forward(grain, call); }
+      on Route.Park -> {}
+      on Route.StartActivation -> { await self.activate(id, call); }
+    end
+  }
+
+  // Load first, spawn with the store's version, then publish and drain.
+  private susp fnc activate(ids.GrainId id, Parked first) -> void using state.read, state.write {
+    val ledger = self.handle_state(critical-read |s| -> s.store);
+    val loaded = await ledger.request(store.Load(:id));
+    val (value, version) = match<(i64, store.Version)> loaded over
+      on Some(row) -> (row.value, row.version),
+      on None -> (0, store.Version(0))
+    end;
+    val grain = await spawn g.CounterGrain() with {
+      init { :id; :value; :version; store = ledger; }
+      resources { mailbox_capacity = 64; }
+    };
+    val parked = self.handle_state(critical-write |mut s| -> {
+      val (next, waiting) = activated(s.table, id, grain, time.now());
+      s.table = next;
+      ^ waiting;
+    });
+    forward(grain, first);
+    for call in parked do forward(grain, call); done
+  }
+
+  private susp fnc evict(ids.GrainId id) -> Option<store.Version> using state.read, state.write {
+    val draining = self.handle_state(critical-write |mut s| -> {
+      val (next, grain) = begin_deactivation(s.table, id);
+      s.table = next;
+      ^ grain;
+    });
+    guard draining.is_some() { return None; }
+    // Serial grain: Deactivate is answered after every earlier request.
+    val version = await draining.unwrap().request(g.Deactivate());
+    val parked = self.handle_state(critical-write |mut s| -> {
+      val (next, waiting) = deactivated(s.table, id);
+      s.table = next;
+      ^ waiting;
+    });
+    // Calls that arrived during the drain reactivate the identity, in order.
+    for call in parked do await self.dispatch(id, call); done
+    ^ Some(version);
+  }
+
+  private susp fnc sweep_idle() -> void using state.read, state.write {
+    val cutoff = time.now() - IDLE_AFTER;
+    val idle = self.handle_state(critical-read |s| ->
+      s.table.slots.entries().iter()
+        .filter(|entry| -> match<bool> entry.value over
+          on Slot.Live(_, last_turn) -> last_turn lt cutoff,
+          on _ -> false
+        end)
+        .map(|entry| -> entry.key)
+        .collect(max_items = 1024));
+    for id in idle do await self.evict(id); done
+  }
+end
+
+// Deliver one call: enqueue it NOW, at the send's single linearization point
+// (decisions/2026-12-22-actor-hop-fences.md rule 3), and let the grain's
+// response settle the caller's detached reply directly. No task sits between
+// the routing decision and the enqueue, so a later Deactivate can never
+// overtake a call that was routed before it.
+fnc forward(ActorRef<g.CounterGrain> grain, Parked call) -> void {
+  grain.request_to(g.CounterRequest(op: call.op), take! call.reply);
+}
