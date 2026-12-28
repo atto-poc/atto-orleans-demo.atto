@@ -12,7 +12,7 @@ This project covers the scope proposed under `atto-virtual-actors.atto`.
 
 ## Status
 
-This repository currently documents the proposed scope.
+**Tip-of-spec Atto implementation (2026-12-26, TARGET SOURCE, NOT_EXECUTED).** `src/` implements the scenario above: single-flight activation, write-through CAS state, eviction that drains before forgetting, and on-demand reactivation. `tests/scenarios/orleans_fixture.atto` tests the activation rules deterministically. See [docs/TIP_CONSTRUCTS.md](docs/TIP_CONSTRUCTS.md) for the construct map and the bugs fixed (including concurrent double activation).
 
 <!-- atto-poc-roadmap-v1 -->
 ## Implementation roadmap — Virtual actors and durable activation

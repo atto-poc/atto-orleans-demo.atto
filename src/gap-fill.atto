@@ -1,31 +1,49 @@
-// Design fixture, not a compiler claim.
-// Gap-fill coverage: hot-upgrade (spec 27-actor-heaps-stacks-and-hot-upgrade).
-// Orleans analogue: grain types are versioned; a hot upgrade swaps an
-// activation's code generation N with N+1 without losing its state — the
-// directory re-points at the new generation, the private heap survives.
+// TIP TARGET SOURCE — atto-spec main @ a4902dfb (2026-12-26). NOT compiler-verified.
+// Gap-fill coverage: hot upgrade (spec/27-actor-heaps-stacks-and-hot-upgrade.md).
+//
+// Orleans analogue: grain types are versioned. A hot upgrade moves an
+// identity from code generation N to N+1 without losing its state: the old
+// generation is fenced first, its receive stack drains, and only then does
+// the new code admit mail under the same identity.
+//
+// (The previous version of this file was missing the `end` that closes its
+// class, and modeled the upgrade as a bare counter increment.)
 
-define class GrainVersion as
-  int code_generation = 0
-  string grain_type: ""
+import ids from +src/identity;
 
-  constructor(int code_generation, string grain_type) {
-    set self.code_generation <- code_generation;
+define pub newtype CodeGeneration(u32);
+
+define pub value class GrainVersion as
+  pub final ids.GrainType grain_type;
+  pub final CodeGeneration generation;
+
+  constructor(ids.GrainType grain_type, CodeGeneration generation) {
     set self.grain_type <- grain_type;
+    set self.generation <- generation;
   }
+end
 
-  pub static fnc next(int generation, string grain_type): GrainVersion {
-    return new GrainVersion(generation + 1, grain_type);
-  }
+define pub enum UpgradeError as
+  WrongGrainType(ids.GrainType)
+  NotNewer(CodeGeneration, CodeGeneration)       // live, offered
+end
 
-fnc hot_upgrade_grain(GrainVersion live): GrainVersion {
-  // Fence the old generation, drain the receive-invocation stack, then admit
-  // the new code under the same private heap. The grain's logical identity
-  // (grain type, key) is untouched; only the code generation changes.
-  return GrainVersion.next(live.code_generation, live.grain_type);
-}
+// Only a strictly newer generation of the SAME grain type may replace the
+// live one. The identity (type, key) is untouched; only the code changes.
+pub fnc upgrade(GrainVersion live, GrainVersion offered) -> Result<GrainVersion, UpgradeError>
+  ensures |result| -> result.is_err() or result.unwrap().generation.value gt live.generation.value;
+::
+  if offered.grain_type neq live.grain_type then Err(UpgradeError.WrongGrainType(offered.grain_type))
+  else if offered.generation.value lte live.generation.value then Err(UpgradeError.NotNewer(live.generation, offered.generation))
+  else Ok(offered) fi fi
+end
 
-pub fnc gap_fill(): int {
-  val GrainVersion live = new GrainVersion(0, "counter");
-  val GrainVersion upgraded = hot_upgrade_grain(live);
-  return upgraded.code_generation; // 1 — heap and identity preserved
+pub fnc gap_fill() -> int {
+  val counter = ids.GrainType("counter");
+  val live = new GrainVersion(counter, CodeGeneration(1));
+  val next = new GrainVersion(counter, CodeGeneration(2));
+  val upgraded = upgrade(live, next);
+  val replayed = upgrade(next, next);                     // same generation twice: refused
+  val foreign = upgrade(live, new GrainVersion(ids.GrainType("cart"), CodeGeneration(9)));
+  ^ if upgraded.is_ok() and replayed.is_err() and foreign.is_err() then 0 else 1 fi;
 }

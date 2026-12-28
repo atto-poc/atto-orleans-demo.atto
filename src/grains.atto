@@ -1,0 +1,129 @@
+// TIP TARGET SOURCE — atto-spec main @ a4902dfb (2026-12-26). NOT compiler-verified.
+// Grain identity, the grain contract and the counter grain.
+//
+// A grain is addressed by its logical identity (type, key), never by an
+// activation. At most one activation per identity is live at a time; the
+// silo (src/silo.atto) owns activation. The grain writes every acknowledged
+// mutation through to the versioned store BEFORE replying, so eviction never
+// has state to flush and an acknowledged write always survives it.
+//
+// Owner rules applied (2026-12-26): value blocks end with `^`; `using ... as
+// @name`; ownership sigils only at call sites; paren-free `f::do a, b;`.
+
+import actors from std.actors;
+import ids from +src/identity;
+import store from +src/store;
+
+// --- operations and errors ---------------------------------------------------------
+
+define pub enum CounterOp as
+  Get
+  Increment
+  Decrement
+end
+
+define pub enum GrainError as
+  Underflow
+  Fenced(store.Version)          // a newer generation already wrote this identity
+  Unavailable(string)
+end
+
+// Pure decision: the next value, or a rejection. No I/O, no state.
+pub fnc decide(i64 current, CounterOp op) -> Result<i64, GrainError>
+  requires current gte 0;
+  ensures |result| -> result.is_err() or result.unwrap() gte 0;
+::
+  match<Result<i64, GrainError>> op over
+    on CounterOp.Get -> Ok(current),
+    on CounterOp.Increment -> Ok(current + 1),
+    on CounterOp.Decrement when current eq 0 -> Err(GrainError.Underflow),
+    on CounterOp.Decrement -> Ok(current - 1)
+  end
+end
+
+// --- mail ----------------------------------------------------------------------------
+
+define pub class CounterRequest implements actors.UnaryRequest<Result<i64, GrainError>> as
+  const CounterOp op;
+end
+
+// The silo asks a grain to finish in-flight work and stop accepting mail.
+define pub class Deactivate implements actors.UnaryRequest<store.Version> as end
+
+// --- the grain -------------------------------------------------------------------------
+// `serial`: one live receive across suspension, so the read-decide-write-reply
+// cycle of one request is never interleaved with another request's.
+// Sealed state: every access goes through handle_state.
+
+define pub serial virtual actor CounterGrain receives CounterRequest | Deactivate as
+  init {
+    ids.GrainId id;
+    i64 value;
+    store.Version version;
+    ActorRef<store.VersionedStore> store;
+  }
+
+  state {
+    let ids.GrainId id;
+    let i64 value: 0;
+    let store.Version version: store.Version(0);
+    let ActorRef<store.VersionedStore> store;
+    let bool deactivating: false;
+  }
+
+  on_start() -> void using state.write {
+    val startup = self.take_init();
+    self.handle_state(critical-write |mut s| -> {
+      s.id = startup.id;
+      s.value = startup.value;
+      s.version = startup.version;
+      s.store = startup.store;
+    });
+  }
+
+  susp receive(ActorMail<CounterRequest | Deactivate> mail) -> void using state.read, state.write {
+    do match<void> mail.value over
+      is CounterRequest as request -> {
+        mail.respond_with(await self.handle(request.op)).or_throw();
+      }
+      is Deactivate as _ -> {
+        // Serial: every earlier request has already replied. Nothing to
+        // flush, because each acknowledged write is already durable.
+        val version = self.handle_state(critical-write |mut s| -> {
+          s.deactivating = true;
+          ^ s.version;
+        });
+        mail.respond_with(version).or_throw();
+        terminate! self;
+      }
+    end
+  }
+
+  private susp fnc handle(CounterOp op) -> Result<i64, GrainError> using state.read, state.write {
+    val (id, current, version, deactivating, ledger) = self.handle_state(critical-read |s| ->
+      (s.id, s.value, s.version, s.deactivating, s.store));
+    guard !deactivating {
+      return Err(GrainError.Unavailable("grain is deactivating"));
+    }
+    val next = decide(current, op)?;
+    if op eq CounterOp.Get do
+      return Ok(next);
+    fi
+    // Write through with compare-and-swap on the version this activation
+    // loaded. A fenced write means a newer generation exists: stop serving.
+    val saved = await ledger.request(store.Save(:id, value: next, expected: version));
+    return match<Result<i64, GrainError>> saved over
+      on Ok(new_version) -> {
+        self.handle_state(critical-write |mut s| -> {
+          s.value = next;
+          s.version = new_version;
+        });
+        ^ Ok(next);
+      },
+      on Err(store.StoreError.Fenced(current_version)) -> {
+        terminate! self;
+        ^ Err(GrainError.Fenced(current_version));
+      }
+    end;
+  }
+end

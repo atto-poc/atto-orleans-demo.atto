@@ -1,0 +1,33 @@
+// TIP TARGET SOURCE — atto-spec main (2026-12-26). NOT compiler-verified.
+// The grain catalogue as a finite ontology, plus a declaration keyword for
+// grain types so every grain class gets the same identity contract.
+//
+// Constructs exercised here (feature-coverage gate, atto-poc-conformance):
+// define ontology, define keyword, Greek/Han identifiers, `??` defaulting.
+
+import ids from +src/identity;
+
+// A finite, closed vocabulary of grain kinds and the relations between
+// them (language/finite-ontology-concepts-v1.md). Tooling can check that
+// every registered grain type is a concept in this ontology.
+define ontology GrainCatalogue as
+  concept Counter;
+  concept Cart;
+  concept Inventory;
+  relation Cart uses Inventory;
+end
+
+// `define keyword grain as class`: a grain declaration is a class that also
+// promises a logical identity and a write-through store
+// (language/extensible-declarations-full-aot-v1.md).
+define keyword grain as class
+
+// Activation cost, per grain type. Greek and Han letters are ordinary
+// identifier characters (spec/16).
+pub fnc activation_cost(ids.GrainType grain_type, Option<int> heap_megabytes) -> int {
+  let int α = 5;                      // base cost of a cold activation
+  let int 权重 = 2;                    // weight per megabyte of grain heap
+  // A grain that does not report its heap size is charged one megabyte.
+  val heap = heap_megabytes ?? 1;
+  ^ α + 权重 * heap;
+}

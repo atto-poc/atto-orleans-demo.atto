@@ -37,6 +37,19 @@ fnc exercise(): void {
   check(g.0 + g.1 == 11, "tuple return value");
   check(tuple(1, 2) == tuple(1, 2), "tuple equality");
   check(tuple(1, 2) != tuple(1, 3), "tuple inequality");
+
+  // Callable intrinsics (language/callable-invocation-intrinsics-v1.md):
+  // ::do and ::call take operands without parentheses; the statement ends
+  // with ';' and a bare call inside an expression is grouped.
+  val int via_do = (add::do 20, 22);
+  check(via_do == 42, "paren-free ::do");
+  val int via_call = (add::call 20, 22);
+  check(via_call == 42, "paren-free ::call");
+  check(add::apply(tuple(20, 22)) == 42, "::apply with a tuple");
+  val Fnc<int, int> add_22 = add::partial ::, 22;       // `::` marks the hole
+  check(add_22(20) == 42, "::partial with a hole");
+  check(add::signature!.arity eq 2, "::signature! (zero operands use an attached bang)");
+  check::do via_do eq via_call, "::do and ::call agree";
 }
 
 pub fnc main(): void {
