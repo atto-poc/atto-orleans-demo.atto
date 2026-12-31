@@ -17,8 +17,10 @@ define state on actor Grain as {
     let bool closing : false;
 }
 
-external mtd (Grain g) init(): void {
-    using state.write(critical |state| -> {
+// Attached handlers on a declared actor (language/declared-actor-pipe-
+// signatures-v1.md); `external mtd` was a migration spelling.
+mtd (Grain self) on_start(): void {
+    self.handle_state(critical-write |state| -> {
         set state.visits <- 0;
         set state.total <- 0;
         set state.closing <- false;
@@ -26,8 +28,8 @@ external mtd (Grain g) init(): void {
     return;
 }
 
-external mtd (Grain g) receive(ActorMail<GrainMail> mail): void {
-    using state.write(critical |state| -> {
+mtd (Grain self) receive(ActorMail<GrainMail> mail): void {
+    self.handle_state(critical-write |state| -> {
         if mail.value.kind == 1 && !state.closing do
             set state.visits <- state.visits + 1;
             set state.total <- state.total + mail.value.count;
@@ -38,10 +40,10 @@ external mtd (Grain g) receive(ActorMail<GrainMail> mail): void {
     return;
 }
 
-critical mtd (Grain g) visit(int count): int {
+mtd (Grain self) visit(int count): int {
     val int closing = self.handle_state(critical-read |state| -> state.closing ? 1 : 0);
     if closing != 0 do return -1; fi
-    using state.write(critical |state| -> {
+    self.handle_state(critical-write |state| -> {
         set state.visits <- state.visits + 1;
         set state.total <- state.total + count;
     });
@@ -96,7 +98,7 @@ fnc exercise(): void {
   val Task<int> work = task { return 1; };
   val int work_result = await work;
   check(work_result == 1, "task await");
-  nb select { case writech ch, 1: { } }
+  val sent = nb writech ch, 1;             // immediate probe (spec/27-channel-immediate-probes.md)
   val Option<int> maybe = Some(5);
   val Option<int> missing = None;
   check(maybe.is_some() && !missing.is_some(), "Option Some/None");
@@ -110,7 +112,7 @@ fnc exercise(): void {
   check(mapped.get(0) == 2, "map/collect");
   val Array<int> part = xs.slice(0, 2);
   check(part.size == 2, "slice");
-  val RingBuffer<int> buf = RingBuffer.new<int>(4);
+  val RingBuffer<int> buf = new RingBuffer<int>(4);
   buf.push(1);
   check(buf.size == 1, "RingBuffer");
   check(Integer.rem(7, 3) == 1, "Integer.rem");
