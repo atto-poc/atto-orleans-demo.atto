@@ -44,7 +44,7 @@ end
 // --- mail ----------------------------------------------------------------------------
 
 define pub class CounterRequest implements actors.UnaryRequest<Result<i64, GrainError>> as
-  const CounterOp op;
+  val CounterOp op;
 end
 
 // The silo asks a grain to finish in-flight work and stop accepting mail.
@@ -74,10 +74,10 @@ define pub serial virtual actor CounterGrain receives CounterRequest | Deactivat
   on_start() -> void using state.write {
     val startup = self.take_init();
     self.handle_state(critical-write |mut s| -> {
-      s.id = startup.id;
-      s.value = startup.value;
-      s.version = startup.version;
-      s.store = startup.store;
+      set s.id <- startup.id;
+      set s.value <- startup.value;
+      set s.version <- startup.version;
+      set s.store <- startup.store;
     });
   }
 
@@ -90,7 +90,7 @@ define pub serial virtual actor CounterGrain receives CounterRequest | Deactivat
         // Serial: every earlier request has already replied. Nothing to
         // flush, because each acknowledged write is already durable.
         val version = self.handle_state(critical-write |mut s| -> {
-          s.deactivating = true;
+          set s.deactivating <- true;
           ^ s.version;
         });
         mail.respond_with(version).or_throw();
@@ -115,8 +115,8 @@ define pub serial virtual actor CounterGrain receives CounterRequest | Deactivat
     return match<Result<i64, GrainError>> saved over
       on Ok(new_version) -> {
         self.handle_state(critical-write |mut s| -> {
-          s.value = next;
-          s.version = new_version;
+          set s.value <- next;
+          set s.version <- new_version;
         });
         ^ Ok(next);
       },
