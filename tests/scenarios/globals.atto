@@ -44,7 +44,7 @@ fnc exercise(): void {
   check(text.size == 5, "String global");
   val Fnc<int, int> doubler = |int x| -> x * 2;
   check(doubler(21) == 42, "Fnc global");
-  val Channel<int> ch = Channel.new<int>(1);
+  val Channel<int> ch = Channel<int>.bounded(1);
   writech ch, 42;
   check(readch ch == 42, "Channel global");
   val Task<int> work = task { return 1; };

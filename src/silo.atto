@@ -105,12 +105,12 @@ pub fnc live_count(Table table) -> int {
 // --- mail ---------------------------------------------------------------------------------
 
 define pub class Call implements actors.UnaryRequest<Result<i64, g.GrainError>> as
-  const ids.GrainId id;
-  const g.CounterOp op;
+  val ids.GrainId id;
+  val g.CounterOp op;
 end
 
 define pub class Evict implements actors.UnaryRequest<Option<store.Version>> as
-  const ids.GrainId id;
+  val ids.GrainId id;
 end
 
 define pub struct Stats as
@@ -135,7 +135,7 @@ define pub supervisor Silo receives Call | Evict | GetStats | Sweep as
 
   susp on_start() -> void using state.write {
     val ledger = await self.spawn_actor(store.VersionedStore(), restart: #permanent);
-    self.handle_state(critical-write |mut s| -> { s.store = ledger; });
+    self.handle_state(critical-write |mut s| -> { set s.store <- ledger; });
     actors.self_ref().send_after(IDLE_AFTER, Sweep());
   }
 
@@ -161,7 +161,7 @@ define pub supervisor Silo receives Call | Evict | GetStats | Sweep as
   private susp fnc dispatch(ids.GrainId id, Parked call) -> void using state.read, state.write {
     val route = self.handle_state(critical-write |mut s| -> {
       val (next, r) = route(s.table, id, call, time.now());
-      s.table = next;
+      set s.table <- next;
       ^ r;
     });
     do match<void> route over
@@ -185,7 +185,7 @@ define pub supervisor Silo receives Call | Evict | GetStats | Sweep as
     };
     val parked = self.handle_state(critical-write |mut s| -> {
       val (next, waiting) = activated(s.table, id, grain, time.now());
-      s.table = next;
+      set s.table <- next;
       ^ waiting;
     });
     forward(grain, first);
@@ -195,7 +195,7 @@ define pub supervisor Silo receives Call | Evict | GetStats | Sweep as
   private susp fnc evict(ids.GrainId id) -> Option<store.Version> using state.read, state.write {
     val draining = self.handle_state(critical-write |mut s| -> {
       val (next, grain) = begin_deactivation(s.table, id);
-      s.table = next;
+      set s.table <- next;
       ^ grain;
     });
     guard draining.is_some() { return None; }
@@ -203,7 +203,7 @@ define pub supervisor Silo receives Call | Evict | GetStats | Sweep as
     val version = await draining.unwrap().request(g.Deactivate());
     val parked = self.handle_state(critical-write |mut s| -> {
       val (next, waiting) = deactivated(s.table, id);
-      s.table = next;
+      set s.table <- next;
       ^ waiting;
     });
     // Calls that arrived during the drain reactivate the identity, in order.

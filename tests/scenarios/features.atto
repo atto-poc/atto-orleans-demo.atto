@@ -2,7 +2,7 @@
 // Second independent copy of the actor/namespace/async features in RMQ.
 use namespace rmq_transport;
 import namespace stdio from std.io;
-import "std.collections" as collections;
+import collections from std.collections;
 
 define struct GrainMail as
   int kind;
@@ -59,7 +59,7 @@ define serial actor Echo receives int emits int as
   on_start(): void { return; }
   on_stop(): void { return; }
   receive(ActorMail<int> mail) -> void {
-    self.handle_state(critical-write |mut s| -> { s.last = mail.value; });   // sealed actor state
+    self.handle_state(critical-write |mut s| -> { set s.last <- mail.value; });   // sealed actor state
   }
 end
 
@@ -89,7 +89,7 @@ fnc exercise(): void {
   val Echo echo = spawn Echo();
   send 7 to echo;
   echo.send(8);
-  val Channel<int> ch = Channel.new<int>(1);
+  val Channel<int> ch = Channel<int>.bounded(1);
   writech ch, 42;
   val int from_ch = readch ch;
   check(from_ch == 42, "Channel writech/readch");

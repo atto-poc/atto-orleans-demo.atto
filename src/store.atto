@@ -28,13 +28,13 @@ define pub enum StoreError as
 end
 
 define pub class Load implements actors.UnaryRequest<Option<Versioned>> as
-  const ids.GrainId id;
+  val ids.GrainId id;
 end
 
 define pub class Save implements actors.UnaryRequest<Result<Version, StoreError>> as
-  const ids.GrainId id;
-  const i64 value;
-  const Version expected;
+  val ids.GrainId id;
+  val i64 value;
+  val Version expected;
 end
 
 // Pure CAS rule, shared by the actor and the deterministic fixture.
@@ -64,9 +64,9 @@ define pub actor VersionedStore receives Load | Save as
           do match<void> next over
             on Ok(row) -> {
               s.rows.upsert(save.id => row);
-              s.saves += 1;
+              set s.saves += 1;
             }
-            on Err() -> { s.fenced += 1; }
+            on Err() -> { set s.fenced += 1; }
           end
           ^ next.map(|row| -> row.version);
         });
