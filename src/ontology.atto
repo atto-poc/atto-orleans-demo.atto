@@ -22,6 +22,12 @@ end
 // (language/extensible-declarations-full-aot-v1.md).
 define keyword grain as class
 
+// The catalogue's public face is one dotted module name, a single flat name
+// (decisions/2026-12-31-dotted-module-names.md).
+define pub module orleans.catalogue as
+  pub fnc grain_kinds() -> int :: 3 end             // Counter, Cart, Inventory
+end
+
 // Activation cost, per grain type. Greek and Han letters are ordinary
 // identifier characters (spec/16).
 pub fnc activation_cost(ids.GrainType grain_type, Option<int> heap_megabytes) -> int {
